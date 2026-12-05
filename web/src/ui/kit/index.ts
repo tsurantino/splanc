@@ -9,6 +9,7 @@ import { logToast } from "../../store/appLogStore";
 import { icon, type IconName } from "./icons";
 import { isImeComposing, wantsKeyboard } from "./keyboard";
 import { attachDiffractionBackdrop, type DiffractionHandle } from "./diffractionBackdrop";
+import { WIDE_NAV_QUERY, mountDetails, sheetFocusTarget } from "./details";
 
 export { icon, installIconSprite, type IconName } from "./icons";
 
@@ -55,6 +56,24 @@ export function IconButton(
   b.appendChild(icon(name));
   if (opts.onClick) b.addEventListener("click", opts.onClick);
   return b;
+}
+
+/** Sliding selection behind a row of buttons in a positioned container. */
+export function TabHighlight(): { el: HTMLElement; position: (button: HTMLElement | null) => void } {
+  const el = document.createElement("span");
+  el.className = "tab-highlight";
+  el.setAttribute("aria-hidden", "true");
+  el.hidden = true;
+  return {
+    el,
+    position: (button) => {
+      const width = button?.offsetWidth;
+      if (!button || !width) return;
+      el.style.transform = `translateX(${button.offsetLeft}px)`;
+      el.style.width = `${width}px`;
+      el.hidden = false;
+    },
+  };
 }
 
 // -- ActionGrid --------------------------------------------------------------
@@ -359,7 +378,12 @@ export function EmptyState(opts: {
 // -- Sheet (bottom sheet / modal) --------------------------------------------
 
 export interface SheetHandle {
+  title: HTMLHeadingElement;
+  subtitle: HTMLElement;
+  actions: HTMLElement;
+  fields: HTMLElement;
   body: HTMLElement;
+  footer: HTMLElement;
   close: () => void;
   /** Keep this button reachable while the keyboard leaves little room. */
   setPrimaryAction: (button: HTMLButtonElement) => void;
@@ -367,32 +391,59 @@ export interface SheetHandle {
 
 let sheetTitleId = 0;
 
-/** Open a bottom sheet. Returns a handle whose `body` you populate; the sheet
- * animates in immediately and closes on scrim tap / the ✕ button / handle. */
-export function Sheet(title: string, opts: { onClose?: () => void } = {}): SheetHandle {
-  const layer = document.createElement("div");
-  layer.className = "k-sheet-layer";
-  const scrim = document.createElement("div");
-  scrim.className = "k-sheet-scrim";
+/** Present a sheet, or place contextual content in the desktop details column. */
+export function Sheet(title: string, opts: { onClose?: () => void; desktop?: "details" } = {}): SheetHandle {
+  const host = opts.desktop === "details" && window.matchMedia(WIDE_NAV_QUERY).matches &&
+    !document.querySelector(".k-sheet-layer:not(.k-sheet-layer--closing)")
+    ? document.querySelector<HTMLElement>(".shell--desktop-nav .desktop-details-selection")
+    : null;
   const sheet = document.createElement("div");
-  sheet.className = "k-sheet";
+  sheet.className = host ? "desktop-detail-panel" : "k-sheet";
   sheet.tabIndex = -1;
-  sheet.setAttribute("role", "dialog");
-  sheet.setAttribute("aria-modal", "true");
+  sheet.setAttribute("role", host ? "region" : "dialog");
+  if (!host) sheet.setAttribute("aria-modal", "true");
   const head = document.createElement("div");
   head.className = "k-sheet-head";
   const h = document.createElement("h2");
   h.textContent = title;
   h.id = `k-sheet-title-${++sheetTitleId}`;
   sheet.setAttribute("aria-labelledby", h.id);
-  const x = IconButton("close", { title: "Close", onClick: () => close() });
-  head.append(h, x);
+  const subtitle = document.createElement("div");
+  subtitle.className = "k-sheet-subtitle";
+  const controls = document.createElement("div");
+  controls.className = "k-sheet-controls";
+  const actions = document.createElement("div");
+  actions.className = "k-sheet-actions";
+  const fields = document.createElement("div");
+  fields.className = "k-sheet-fields";
+  let dismiss = () => close();
+  const x = IconButton("close", { title: "Close", onClick: () => dismiss() });
+  controls.append(actions, x);
+  head.append(h, controls, subtitle, fields);
   const body = document.createElement("div");
-  sheet.append(head, body);
+  const footer = document.createElement("div");
+  footer.className = "k-sheet-footer";
+  sheet.append(head, body, footer);
+  let primaryAction: HTMLButtonElement | undefined;
+  const setPrimaryAction = (button: HTMLButtonElement): void => {
+    primaryAction?.classList.remove("k-sheet-primary-action");
+    primaryAction = button;
+    button.classList.add("k-sheet-primary-action");
+  };
+
+  if (host) {
+    dismiss = mountDetails(host, sheet, opts.onClose);
+    return { title: h, subtitle, actions, fields, body, footer, close: dismiss, setPrimaryAction };
+  }
+  const layer = document.createElement("div");
+  layer.className = "k-sheet-layer";
+  const scrim = document.createElement("div");
+  scrim.className = "k-sheet-scrim";
   layer.append(scrim, sheet);
-  const previous = document.activeElement;
+  const focusTarget = sheetFocusTarget();
   document.body.append(layer);
   sheet.focus({ preventScroll: true });
+
   sheet.addEventListener("keydown", (event) => {
     if (event.defaultPrevented || isImeComposing(event)) return;
     if (event.key === "Escape") {
@@ -412,12 +463,6 @@ export function Sheet(title: string, opts: { onClose?: () => void } = {}): Sheet
     event.preventDefault();
     (event.shiftKey ? controls.at(-1) : controls[0])?.focus();
   });
-  let primaryAction: HTMLButtonElement | undefined;
-  const setPrimaryAction = (button: HTMLButtonElement): void => {
-    primaryAction?.classList.remove("k-sheet-primary-action");
-    primaryAction = button;
-    button.classList.add("k-sheet-primary-action");
-  };
 
   // Docking only changes the available space. Reveal the focused control
   // inside this sheet if that space actually clips it.
@@ -482,14 +527,70 @@ export function Sheet(title: string, opts: { onClose?: () => void } = {}): Sheet
     sheet.classList.remove("k-sheet--in");
     setTimeout(() => {
       layer.remove();
-      if (hadFocus && document.activeElement === document.body && previous instanceof HTMLElement &&
-        previous.isConnected && getComputedStyle(previous).visibility === "visible") {
-        previous.focus({ preventScroll: true });
+      if (hadFocus) {
+        // The parent sheet becomes focusable again after the closing layer is gone.
+        const deadline = performance.now() + 250;
+        const restore = (): void => {
+          if (document.activeElement !== document.body) return;
+          const previous = focusTarget();
+          if (!previous) return;
+          const visibility = getComputedStyle(previous).visibility;
+          if (visibility !== "hidden" && visibility !== "collapse") previous.focus({ preventScroll: true });
+          else if (performance.now() < deadline) requestAnimationFrame(restore);
+        };
+        requestAnimationFrame(restore);
       }
     }, 320);
   }
   scrim.addEventListener("click", () => close());
-  return { body, close, setPrimaryAction };
+  return { title: h, subtitle, actions, fields, body, footer, close, setPrimaryAction };
+}
+
+/** An editable metadata value in a sheet header. */
+export function SheetField(opts: {
+  label: string;
+  value: string;
+  emptyLabel: string;
+  icon: IconName;
+  onClick: () => void;
+}): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "k-sheet-field";
+  const value = document.createElement("span");
+  value.textContent = opts.value || opts.emptyLabel;
+  const name = opts.value ? `${opts.label}: ${opts.value}` : opts.emptyLabel;
+  button.title = name;
+  button.setAttribute("aria-label", name);
+  button.setAttribute("aria-haspopup", "dialog");
+  button.classList.toggle("k-sheet-field--empty", !opts.value);
+  button.append(icon(opts.icon), value);
+  button.addEventListener("click", opts.onClick);
+  return button;
+}
+
+/** A sheet row for a secondary action or an editable value. */
+export function SheetRow(opts: {
+  label: string;
+  value?: string;
+  icon?: IconName;
+  onClick: () => void;
+}): HTMLButtonElement {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "k-sheet-row";
+  if (opts.icon) button.append(icon(opts.icon));
+  const label = document.createElement("span");
+  label.textContent = opts.label;
+  button.append(label);
+  if (opts.value !== undefined) {
+    const value = document.createElement("span");
+    value.className = "k-sheet-row-value";
+    value.textContent = opts.value;
+    button.append(value);
+  }
+  button.addEventListener("click", opts.onClick);
+  return button;
 }
 
 // -- Confirm dialog ----------------------------------------------------------
@@ -762,7 +863,7 @@ export function HelpTip(opts: {
     if (!el.contains(ev.target as Node)) dismiss();
   }
   function onKey(ev: KeyboardEvent): void {
-    if (ev.key === "Escape") {
+    if (!ev.defaultPrevented && ev.key === "Escape") {
       dismiss();
       btn.focus();
     }
