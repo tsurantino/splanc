@@ -40,6 +40,13 @@ import { maybeShowSplash, shouldShowSplash } from "./splash";
 import { chatLogStore, chatLogDumpOnBootEnabled } from "../../store/chatLogStore";
 
 async function main(): Promise<void> {
+  // Production HTML can display a starter thumbnail while the shell stylesheet
+  // loads. Mount the interactive screens only after their styles are available.
+  const styles = Array.from(document.querySelectorAll<HTMLLinkElement>("link[data-app-style]"));
+  await Promise.all(styles.filter((style) => style.media !== "all").map((style) => new Promise<void>((resolve) => {
+    style.addEventListener("load", () => resolve(), { once: true });
+    style.addEventListener("error", () => resolve(), { once: true });
+  })));
   const initialPath = location.hash.replace(/^#/, "").split("?")[0] || "/";
   const startsInEffects = initialPath === "/effects" ||
     (initialPath === "/" && (deviceStore.list().length > 0 ||
