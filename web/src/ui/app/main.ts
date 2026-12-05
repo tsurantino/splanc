@@ -67,7 +67,7 @@ import { installShakeToEnter } from "../acid/shake";
 import { shakeConfirmLine, SHAKE_CONFIRM_LINES } from "../acid/narrate";
 import { confirmDialog, toast } from "../kit";
 import { initAppearance } from "../../store/appearance";
-import { maybeShowSplash } from "./splash";
+import { maybeShowSplash, shouldShowSplash } from "./splash";
 import { maybeShowFirstRunHint } from "../guide/tour";
 import { initWhatsNew } from "../whatsnew/whatsNew";
 import { chatLogStore, chatLogDumpOnBootEnabled } from "../../store/chatLogStore";
@@ -89,9 +89,13 @@ async function main(): Promise<void> {
   // the effects — no splash, no onboarding, no tour hint.
   const startedInPlay = isPlayHash(location.hash);
 
-  // First-run welcome splash (no-op after the first launch). Shown over the
-  // shell as it boots behind it, then fades itself out.
-  if (!startedInPlay) maybeShowSplash();
+  // The startup splash plays over the shell as the app boots.
+  if (!startedInPlay && shouldShowSplash()) {
+    void import("../../../../shared/brand/splash/frames.json").then(
+      ({ titleFrames }) => maybeShowSplash(titleFrames),
+      () => undefined, // Keep the app usable if the optional animation fails to load.
+    );
+  }
 
   installIconSprite();
 
