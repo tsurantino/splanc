@@ -101,7 +101,10 @@ export default defineConfig({
                     left: 16, top: 286, width: innerWidth - 32, height: 88, viewport: innerWidth };
                 }
               } catch { return; }
-              if (!preview || preview.viewport !== innerWidth || !paths[preview.id] ||
+              if (preview && preview.viewport !== innerWidth) {
+                preview = { ...preview, left: 16, top: 286, width: innerWidth - 32, height: 88 };
+              }
+              if (!preview || !paths[preview.id] ||
                   ![preview.left, preview.top, preview.width, preview.height].every(Number.isFinite)) return;
               const suffix = !reduced && appearance.animateEffectThumbnails !== false ? "${STARTER_ANIMATION_SUFFIX}" : ".png";
               const image = document.createElement("img");
@@ -177,7 +180,9 @@ export default defineConfig({
               handoff.observe(document.body, { childList: true });
               if (suffix !== ".png") {
                 image.setAttribute("elementtiming", "startup-effect-animation");
-                const animate = () => { if (poster.parentElement) poster.replaceWith(image); };
+                const animate = () => requestAnimationFrame(() => requestAnimationFrame(() => {
+                  if (poster.isConnected) poster.replaceWith(image);
+                }));
                 if (image.complete && image.naturalWidth) animate();
                 else image.addEventListener("load", animate, { once: true });
               }
@@ -203,6 +208,30 @@ export default defineConfig({
           .replace(/<link rel="stylesheet"([^>]*)>/g,
             '<link rel="stylesheet"$1 media="print" fetchpriority="high" data-app-style onload="this.media=\'all\'" onerror="this.media=\'all\'">');
       },
+    },
+  }, {
+    name: "offline-effects",
+    generateBundle(_options, bundle) {
+      const files = new Set<string>();
+      const include = (file: string) => {
+        if (files.has(file)) return;
+        files.add(file);
+        const chunk = bundle[file];
+        if (chunk?.type !== "chunk") return;
+        for (const dependency of chunk.imports) include(dependency);
+        for (const stylesheet of chunk.viteMetadata?.importedCss ?? []) files.add(stylesheet);
+      };
+      for (const entry of Object.values(bundle)) {
+        if (entry.type === "chunk" && entry.moduleIds.some((id) =>
+          /[\\/](?:screens[\\/]effect(?:Tune|Editor)|code[\\/]kernel)\.ts$/.test(id))) {
+          include(entry.fileName);
+        }
+      }
+      for (const path of Object.values(STARTER_PATHS)) {
+        files.add(`${path}${STARTER_ANIMATION_SUFFIX}`);
+        files.add(`${path}.png`);
+      }
+      this.emitFile({ type: "asset", fileName: "offline-effects.json", source: JSON.stringify([...files]) });
     },
   }, {
     // esptool-js >= 0.7 loads its flasher stubs with

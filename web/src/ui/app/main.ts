@@ -29,6 +29,7 @@ import { prefs } from "../../store/prefs";
 import { EffectsBrowserScreen } from "../screens/effectsBrowser";
 import { FxCompilerWorker } from "../../effects/editor/compiler";
 import { installAppLinks } from "../../net/appLinks";
+import { isIosNative, isNativePlatform } from "../../net/native";
 import { installNewFixtureWatch } from "./newFixtureWatch";
 import { installKioskChip } from "../screens/kioskChip";
 import { isPlayHash } from "../../halloween/playSession";
@@ -37,6 +38,7 @@ import { shakeConfirmLine, SHAKE_CONFIRM_LINES } from "../acid/narrate";
 import { confirmDialog, toast } from "../kit";
 import { initAppearance } from "../../store/appearance";
 import { maybeShowSplash, shouldShowSplash } from "./splash";
+import { loadTourState, shouldShowHint } from "../guide/tourStore";
 import { chatLogStore, chatLogDumpOnBootEnabled } from "../../store/chatLogStore";
 
 async function main(): Promise<void> {
@@ -52,6 +54,13 @@ async function main(): Promise<void> {
     (initialPath === "/" && (deviceStore.list().length > 0 ||
       new URLSearchParams(location.search).has("url") || prefs.hasCompletedOnboarding()));
   const ensureCodeKernel = () => import("../../code/kernel").then(({ codeKernelReady }) => codeKernelReady);
+  let effectToolsWarmed = false;
+  const warmEffectTools = () => {
+    if (effectToolsWarmed) return;
+    effectToolsWarmed = true;
+    void import("../../effects/ai/generate").then(({ warmActiveProvider }) => warmActiveProvider()).catch(() => {});
+    void import("../../effects/ai/tiers").then(({ refreshFreeTierLimit }) => refreshFreeTierLimit()).catch(() => {});
+  };
 
   // Diagnostics app log first, so boot errors land in it too.
   installAppLog();
@@ -234,6 +243,7 @@ async function main(): Promise<void> {
       return BridgeLiveScreen(router);
     })
     .addLazy("/effects/edit/:id", async (m) => {
+      warmEffectTools();
       const editor = m.query.get("workspace") === "demo"
         ? import("../screens/effectDemo").then(({ EffectDemoScreen }) => EffectDemoScreen)
         : import("../screens/effectEditor").then(({ EffectEditorScreen }) => EffectEditorScreen);
@@ -316,6 +326,7 @@ async function main(): Promise<void> {
       return ShareScreen(m.query);
     })
     .addLazy("/settings/ai", () => import("../screens/settings"), ({ SettingsScreen }) => {
+      warmEffectTools();
       // Settings ▸ AI: the AI provider settings + Splanc AI credits account.
       shell.setChrome({ title: "Settings", view: "subpage" });
       return SettingsScreen(router, "ai");
@@ -418,26 +429,24 @@ async function main(): Promise<void> {
   // iOS: App Store purchases still waiting for their credit (a crash or no
   // network between paying and crediting) and Ask to Buy approvals, from
   // launch on. A no-op elsewhere, or with credits off (effects/ai/iap.ts).
-  void import("../../effects/ai/iap")
-    .then(({ startIapDelivery }) =>
-      startIapDelivery((r) => toast(`Splanc AI credits: ${Math.floor(r.credited)} credits added.`)),
-    )
-    .catch(() => {});
+  if (isIosNative()) {
+    void import("../../effects/ai/iap")
+      .then(({ startIapDelivery }) =>
+        startIapDelivery((r) => toast(`Splanc AI credits: ${Math.floor(r.credited)} credits added.`)),
+      )
+      .catch(() => {});
+  }
 
   // Warm the offline firmware cache with the latest release in the background, so a
   // released image is flashable over USB even with no network later. Dynamic-imported
   // to keep the flash stack (and the esptool-js it can pull) off the initial bundle;
   // best-effort — prefetchLatestFirmware() self-guards offline / errors.
-  void import("../../flash/firmwareRepo").then((m) => m.prefetchLatestFirmware()).catch(() => {});
+  if (window.isSecureContext || isNativePlatform()) {
+    void import("../../flash/firmwareRepo").then((m) => m.prefetchLatestFirmware()).catch(() => {});
+  }
 
-  // Warm the AI provider in the background so the first chat turn in the effects
-  // workspace is fast. Only the in-browser WebGPU model has anything to warm —
-  // it loads onto the GPU in its Web Worker (off the main thread) and prefills
-  // the chat system prompt; cloud / local-server providers no-op. Best-effort:
-  // skips silently with no WebGPU, no selected model, or weights not yet cached.
-  void import("../../effects/ai/generate").then(({ warmActiveProvider }) => warmActiveProvider());
-  // Free tier: re-check the OpenRouter daily allowance (it decides vision).
-  void import("../../effects/ai/tiers").then(({ refreshFreeTierLimit }) => refreshFreeTierLimit());
+  // Browsing starters does not need the editor's model or account data.
+  if (!startsInEffects) warmEffectTools();
 
   // FX-agent chat-log console dump (debugging, Option 1): a manual trigger from
   // DevTools, plus an on-boot dump when the "dump on launch" toggle is set — the
@@ -459,7 +468,7 @@ async function main(): Promise<void> {
   const cornerSuppressed = effectsDemo || startedInPlay || isPlayHash(location.hash);
   void import("../whatsnew/whatsNew").then(({ initWhatsNew }) => {
     const whatsNewShown = initWhatsNew({ suppressed: cornerSuppressed });
-    if (!cornerSuppressed && !whatsNewShown) {
+    if (!cornerSuppressed && !whatsNewShown && shouldShowHint(loadTourState())) {
       void import("../guide/tour").then(({ maybeShowFirstRunHint }) => maybeShowFirstRunHint(router));
     }
   });
