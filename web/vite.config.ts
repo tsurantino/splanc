@@ -14,6 +14,9 @@ import { execSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 
 import { build, defineConfig } from "vite";
+import {
+  COLD_THUMBNAIL_ID, COLD_THUMBNAIL_KEY, STARTER_ANIMATION_SUFFIX, STARTER_PATHS,
+} from "./src/ui/screens/starterThumbnails";
 
 const backend = process.env["LEDMAPPER_BACKEND"] ?? "http://localhost:8080";
 
@@ -71,6 +74,104 @@ const buildInfo = resolveBuildInfo();
 
 export default defineConfig({
   plugins: [{
+    name: "effects-startup-thumbnail",
+    transformIndexHtml(html, ctx) {
+      if (ctx.path !== "/index.html") return;
+      const opening = readFileSync(`public/${STARTER_PATHS["builtin-rainbow-sweep"]}-opening.gif`).toString("base64");
+      const posters = Object.fromEntries(Object.entries(STARTER_PATHS).map(([id, path]) => [
+        id, `data:image/png;base64,${readFileSync(`public/${path}.png`).toString("base64")}`,
+      ]));
+      const bootstrap = `(() => {
+          const show = () => {
+            const route = location.hash.split("?")[0];
+            if ((route && route !== "#/effects") || innerWidth >= 750) return;
+            const paths = ${JSON.stringify(STARTER_PATHS)};
+            const posters = ${JSON.stringify(posters)};
+            const reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
+            let appearance, preview;
+            try {
+              if (!route && localStorage.getItem("ledmapper.onboardingCompleted") !== "1" &&
+                  !JSON.parse(localStorage.getItem("ledmapper.devices") || "[]").length) return;
+              appearance = JSON.parse(localStorage.getItem("ledmapper.appearance") || "{}");
+              preview = JSON.parse(localStorage.getItem("${COLD_THUMBNAIL_KEY}") || "null");
+              if (!preview && !localStorage.getItem("ledmapper.seededEffects.v6")) {
+                preview = { id: "builtin-rainbow-sweep", name: "Rainbow sweep", blurb: "Drifting rainbow",
+                  left: 16, top: 286, width: innerWidth - 32, height: 88, viewport: innerWidth };
+              }
+            } catch { return; }
+            if (!preview || preview.viewport !== innerWidth || !paths[preview.id] ||
+                ![preview.left, preview.top, preview.width, preview.height].every(Number.isFinite)) return;
+            const suffix = !reduced && appearance.animateEffectThumbnails !== false ? "${STARTER_ANIMATION_SUFFIX}" : ".png";
+            const image = document.createElement("img");
+            image.className = "fx-thumb-video";
+            image.alt = "";
+            image.fetchPriority = "high";
+            image.src = preview.id === "builtin-rainbow-sweep" && suffix !== ".png"
+              ? "data:image/gif;base64,${opening}"
+              : "./" + paths[preview.id] + suffix;
+            if ((appearance.splash !== false && !reduced) || appearance.mode === "light") return;
+
+            // Until the shell mounts, show the real first preview at the position
+            // recorded by the library. This transient row has no interactive controls.
+            const card = document.createElement("div");
+            card.id = "${COLD_THUMBNAIL_ID}";
+            card.className = "map-row library-card";
+            card.dataset.libraryKey = preview.id;
+            card.setAttribute("aria-hidden", "true");
+            Object.assign(card.style, {
+              position: "fixed", zIndex: "2", pointerEvents: "none",
+              left: preview.left + "px", top: preview.top + "px",
+              width: preview.width + "px", height: preview.height + "px",
+            });
+            const thumb = document.createElement("span");
+            thumb.className = "map-thumb fxhome-thumb-media";
+            thumb.style.position = "relative";
+            thumb.style.width = thumb.style.height = "64px";
+            const poster = document.createElement("img");
+            poster.alt = "";
+            poster.className = "fx-thumb-video";
+            poster.setAttribute("elementtiming", "startup-effect-thumbnail");
+            poster.src = posters[preview.id];
+            thumb.append(poster);
+            const info = document.createElement("span");
+            info.className = "map-info";
+            const name = document.createElement("span");
+            name.className = "map-name";
+            name.textContent = preview.name;
+            info.append(name);
+            if (preview.blurb) {
+              const blurb = document.createElement("span");
+              blurb.className = "map-meta";
+              blurb.textContent = preview.blurb;
+              info.append(blurb);
+            }
+            card.append(thumb, info);
+            document.body.append(card);
+            const remove = () => card.remove();
+            if (suffix !== ".png") {
+              image.setAttribute("elementtiming", "startup-effect-animation");
+              const animate = () => { if (poster.parentElement) poster.replaceWith(image); };
+              if (image.complete && image.naturalWidth) animate();
+              else image.addEventListener("load", animate, { once: true });
+            }
+            addEventListener("hashchange", remove, { once: true });
+            setTimeout(remove, 1500);
+          };
+          if (document.body) show();
+          else {
+            const body = new MutationObserver(() => {
+              if (!document.body) return;
+              body.disconnect();
+              show();
+            });
+            body.observe(document.documentElement, { childList: true });
+          }
+        })();`;
+      // Read the real CSS viewport before the parser reaches the app stylesheet.
+      return html.replace(/<meta name="viewport"[^>]*>/, (viewport) => `${viewport}
+<script>${bootstrap}</script>`);
+    },
+  }, {
     // esptool-js >= 0.7 loads its flasher stubs with
     // `import("./targets/stub_flasher/<chip>.json", { with: { type: "json" } })`.
     // The build leaves an import that carries an attribute unbundled, so the
@@ -116,6 +217,15 @@ export default defineConfig({
   // (see index.html, src/assetBase.ts, public/sw.js, public/manifest.webmanifest).
   base: "./",
   build: {
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          // Deliver the shared startup graph in one response. Screen imports
+          // stay lazy, while cold phone loads avoid dozens of small requests.
+          groups: [{ name: "app-startup", test: /[\\/]src[\\/]ui[\\/]main\.ts$/ }],
+        },
+      },
+    },
     rollupOptions: {
       // Relative to the vite root (this directory). MUST stay relative:
       // absolute paths get realpath'd through the Bazel sandbox symlinks and
