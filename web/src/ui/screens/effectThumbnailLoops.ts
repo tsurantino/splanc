@@ -5,7 +5,7 @@ import { prepareEffectFrames, type PreparedEffectFrames } from "../../fx/preview
 import { blendThumbnailFrame, repeatsThumbnailStart, thumbnailDifference } from "../../fx/thumbnailLoop";
 import { loadSceneLayout } from "../../store/previewMap";
 
-const SIZE = 32;
+const SIZE = 24;
 const FPS = 12;
 const FRAME_MS = 1000 / FPS;
 const MIN_LOOP_FRAMES = 3 * FPS;
