@@ -30,7 +30,6 @@ export function makeGlowKernel(radius = 1.4): SplatKernel {
  * `size`×`size` RGBA frame. `accum` is a reused Float32 buffer (3*size*size);
  * `out` the reused RGBA output (4*size*size). Colors are added then clamped to
  * 255, so bright/overlapping LEDs saturate to white rather than wrap.
- * Pass a per-pixel gain to control exposure on densely projected fixture maps.
  */
 export function rasterizeLeds(
   size: number,
@@ -39,7 +38,6 @@ export function rasterizeLeds(
   kernel: SplatKernel,
   accum: Float32Array,
   out: Uint8Array,
-  gain?: Float32Array,
 ): void {
   accum.fill(0);
   const n = coords.length / 2;
@@ -66,10 +64,9 @@ export function rasterizeLeds(
   }
   const px2 = size * size;
   for (let p = 0; p < px2; p++) {
-    const exposure = gain?.[p] ?? 1;
-    out[p * 4] = Math.min(255, accum[p * 3]! * exposure);
-    out[p * 4 + 1] = Math.min(255, accum[p * 3 + 1]! * exposure);
-    out[p * 4 + 2] = Math.min(255, accum[p * 3 + 2]! * exposure);
+    out[p * 4] = Math.min(255, accum[p * 3]!);
+    out[p * 4 + 1] = Math.min(255, accum[p * 3 + 1]!);
+    out[p * 4 + 2] = Math.min(255, accum[p * 3 + 2]!);
     out[p * 4 + 3] = 255;
   }
 }

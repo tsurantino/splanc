@@ -25,23 +25,20 @@ export interface RouteMatch {
 }
 
 export type ScreenFactory = (m: RouteMatch) => Screen;
-type ScreenFallback = (m: RouteMatch) => Screen | Promise<() => Screen>;
 
-type ScreenLoader = (m: RouteMatch) => Promise<ScreenFactory>;
-
-type Route = {
+interface Route {
   pattern: string;
   parts: string[];
-} & ({ factory: ScreenFactory } | { load: ScreenLoader });
+  factory: ScreenFactory;
+}
 
 /** history.state key marking an entry whose one-shot screen was left (#442). */
 const ENDED_KEY = "splancLeftTo";
 
 export class Router {
   private routes: Route[] = [];
-  private fallback: ScreenFallback | null = null;
+  private fallback: ScreenFactory | null = null;
   private current: Screen | null = null;
-  private navigation = 0;
   // The path the mounted screen lives at, and a flag set while we programmatically
   // restore the hash after a vetoed leave (so that restore's hashchange is ignored).
   private currentPath = "";
@@ -64,19 +61,7 @@ export class Router {
     return this;
   }
 
-  addLazy<T>(pattern: string, load: (m: RouteMatch) => Promise<T>, render: (value: T, m: RouteMatch) => Screen): this {
-    this.routes.push({
-      pattern,
-      parts: pattern.split("/").filter(Boolean),
-      async load(match) {
-        const value = await load(match);
-        return (current) => render(value, current);
-      },
-    });
-    return this;
-  }
-
-  setFallback(factory: ScreenFallback): this {
+  setFallback(factory: ScreenFactory): this {
     this.fallback = factory;
     return this;
   }
@@ -180,7 +165,6 @@ export class Router {
       this.restoringHash = false;
       return;
     }
-    const navigation = ++this.navigation;
     // An entry a one-shot screen was left from (see leave()): never re-mount
     // it; go where it was left to instead (replacing the stale entry).
     const ended = (globalThis.history?.state as Record<string, unknown> | null | undefined)?.[ENDED_KEY];
@@ -205,7 +189,6 @@ export class Router {
     // normal navigation stays synchronous.
     if (this.current?.beforeLeave && path !== this.currentPath) {
       const ok = await this.current.beforeLeave();
-      if (navigation !== this.navigation) return;
       if (!ok) {
         this.restoringHash = true;
         location.hash = `#${this.currentPath}`;
@@ -219,39 +202,16 @@ export class Router {
     for (const route of this.routes) {
       const params = matchRoute(route.parts, segs);
       if (params !== null) {
-        const match = { params, query };
-        let factory: ScreenFactory;
-        try {
-          factory = "factory" in route ? route.factory : await route.load(match);
-        } catch (error) {
-          if (navigation === this.navigation) toastLoadError(error);
-          return;
-        }
-        if (navigation !== this.navigation || (location.hash.replace(/^#/, "") || "/") !== raw) return;
         if (path !== this.currentPath) this.enteredFrom = pushedFrom;
         this.currentPath = path;
-        this.mount(factory(match));
+        this.mount(route.factory({ params, query }));
         return;
       }
     }
     if (this.fallback) {
-      let screen: Screen;
-      try {
-        const result = this.fallback({ params: {}, query });
-        if (result instanceof Promise) {
-          const create = await result;
-          if (navigation !== this.navigation || (location.hash.replace(/^#/, "") || "/") !== raw) return;
-          screen = create();
-        } else {
-          screen = result;
-        }
-      } catch (error) {
-        if (navigation === this.navigation) toastLoadError(error);
-        return;
-      }
       if (path !== this.currentPath) this.enteredFrom = pushedFrom;
       this.currentPath = path;
-      this.mount(screen);
+      this.mount(this.fallback({ params: {}, query }));
     }
   }
 
@@ -267,11 +227,6 @@ export class Router {
     this.outlet.scrollTop = 0;
     screen.onMount?.();
   }
-}
-
-function toastLoadError(error: unknown): void {
-  console.error("Could not load screen", error);
-  void import("../kit").then(({ toast }) => toast("Could not load this screen. Reload to try again."));
 }
 
 function matchRoute(parts: string[], segs: string[]): Record<string, string> | null {

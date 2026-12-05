@@ -50,9 +50,7 @@ export async function seedBuiltinMaps(): Promise<void> {
   try {
     if (ids.every(id => localStorage.getItem(`ledmapper.seededBuiltins.${id}.v1`))) return;
   } catch { return; }
-  // A cold Effects launch can leave these optional examples uncached. The map
-  // library and editor should still open offline when their data can't load.
-  const { SHOWCASE_SAMPLES } = await import("./showcaseData").catch(() => ({ SHOWCASE_SAMPLES: [] }));
+  const { SHOWCASE_SAMPLES } = await import("./showcaseData");
   for (const sample of SHOWCASE_SAMPLES) {
     const flag = `ledmapper.seededBuiltins.${sample.map.mapId}.v1`;
     try {

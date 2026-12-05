@@ -1862,9 +1862,8 @@ export class LedMapperClient {
 
   /** Fetch an effect's uniform manifest + current live values for UI
    * hydration. Omit `effectId` for the active effect. `deck` (FUG-110) targets
-   * deck A (0, default) or B (1). A deadline releases the reply slot if a
-   * background poll gets no answer. */
-  async getEffectUniforms(effectId?: string, deck = 0, timeoutMs = 0): Promise<EffectUniformsMessage> {
+   * deck A (0, default) or B (1). Reply: effect_uniforms. */
+  async getEffectUniforms(effectId?: string, deck = 0): Promise<EffectUniformsMessage> {
     return (await this.request(
       {
         type: "get_effect_uniforms",
@@ -1872,7 +1871,6 @@ export class LedMapperClient {
         deck,
       } as unknown as ClientMessage,
       "effect_uniforms",
-      timeoutMs,
     )) as unknown as EffectUniformsMessage;
   }
 

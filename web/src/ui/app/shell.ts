@@ -8,6 +8,7 @@ import { Button, IconButton, StatusPill, TabHighlight, icon, type IconName, type
 import { isAiConfigured } from "../../effects/ai/provider";
 import { clearDetails, WIDE_NAV_QUERY } from "../kit/details";
 import { openModelSetup } from "../screens/aiTierSheet";
+import { openConnectionSheet } from "../screens/deviceSheet";
 import { installMenuItem, onInstallChange } from "./pwa";
 import { appState } from "./state";
 import { subscribeTabMenu, type TabMenuItem } from "./tabMenu";
@@ -176,7 +177,7 @@ export class Shell {
     this.appBarCenter.appendChild(this.titleEl);
     this.pill = StatusPill(() => {
       this.closeMenu();
-      void import("../screens/deviceSheet").then(({ openConnectionSheet }) => openConnectionSheet());
+      openConnectionSheet();
     });
     this.pill.el.classList.add("app-bar-status");
     this.pill.el.setAttribute("aria-haspopup", "dialog");
@@ -281,9 +282,7 @@ export class Shell {
     this.railInstall.className = "desktop-nav-install";
     secondary.append(tools, this.railInstall);
     nav.append(primary, secondary);
-    this.desktopStatus = StatusPill(() => {
-      void import("../screens/deviceSheet").then(({ openConnectionSheet }) => openConnectionSheet());
-    });
+    this.desktopStatus = StatusPill(() => openConnectionSheet());
     this.desktopStatus.el.classList.add("desktop-connection");
     this.desktopStatus.el.setAttribute("aria-haspopup", "dialog");
     this.rail.append(header, nav, this.desktopStatus.el);

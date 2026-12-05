@@ -49,8 +49,10 @@ export interface AppearanceSettings {
   /** Show the branded startup splash on each launch (see ui/app/splash.ts). */
   splash: boolean;
 
-  /** Animate idle thumbnails in the Effects library. */
-  animateEffectThumbnails: boolean;
+  // -- experimental (feature-flagged, off by default) --
+  /** Render animated FX preview clips in the Effects library (slow/buggy on
+   * mobile for now — see EffectPreviewTiles). Off keeps the static icon. */
+  renderFxPreviews: boolean;
 
   // -- 3D renderer knobs (honored by MapView) --
   /** LED point radius multiplier, 0.5–2.5 (1 = today's sizes). */
@@ -77,7 +79,7 @@ export const DEFAULTS: Readonly<AppearanceSettings> = {
   mono: "system",
   uiScale: 1,
   splash: true,
-  animateEffectThumbnails: true,
+  renderFxPreviews: false,
   ledSize: 1,
   viewBg: "",
   glow: 1,
@@ -189,7 +191,8 @@ export function normalizeSettings(raw: unknown): AppearanceSettings {
     uiScale: clampNum(o["uiScale"], 0.85, 1.4, DEFAULTS.uiScale),
     // Default on: only an explicit `false` disables the startup splash.
     splash: o["splash"] !== false,
-    animateEffectThumbnails: o["animateEffectThumbnails"] !== false,
+    // Experimental, default off: only an explicit `true` enables it.
+    renderFxPreviews: o["renderFxPreviews"] === true,
     ledSize: clampNum(o["ledSize"], 0.5, 2.5, DEFAULTS.ledSize),
     viewBg: typeof o["viewBg"] === "string" && (o["viewBg"] === "" || HEX_RE.test(o["viewBg"])) ? o["viewBg"] : DEFAULTS.viewBg,
     glow: clampNum(o["glow"], 0, 2, DEFAULTS.glow),

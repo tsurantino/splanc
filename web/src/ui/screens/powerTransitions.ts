@@ -284,7 +284,8 @@ export function PowerTransitionsScreen(_router: Router): Screen {
     const list = document.createElement("div");
     list.className = "pw-list";
     tiles.reset();
-    // Animated previews help distinguish the transition effects in this picker.
+    // Previews always (the app-wide renderFxPreviews default is off to save the
+    // library browser's battery): here they ARE the choice, and the pool is lazy.
     for (const cnd of candidates()) {
       const thumb = document.createElement("div");
       thumb.className = "pw-thumb";

@@ -14,6 +14,7 @@ import "../kit/tokens.css";
 import "./app.css";
 import "./desktop.css";
 
+import { codeKernelReady } from "../../code/kernel";
 import { installIconSprite } from "../kit";
 import { initKeyboardViewport } from "../kit/keyboard";
 import { Router } from "./router";
@@ -26,11 +27,45 @@ import { seedBuiltinMaps } from "../../store/seedMaps";
 import { seedBuiltinEffects } from "../../store/seedEffects";
 import { deviceStore } from "../../store/deviceStore";
 import { prefs } from "../../store/prefs";
+import { OnboardingScreen } from "../screens/onboarding";
+import { MapBrowserScreen } from "../screens/mapBrowser";
+import { MapDetailScreen } from "../screens/mapDetail";
 import { EffectsBrowserScreen } from "../screens/effectsBrowser";
+import { DeviceBrowserScreen } from "../screens/deviceSheet";
+import { openConnectPicker } from "../screens/connectPicker";
+import { EffectDemoScreen } from "../screens/effectDemo";
+import { EffectEditorScreen } from "../screens/effectEditor";
+import { setTuneCompiler } from "../screens/effectTune";
 import { FxCompilerWorker } from "../../effects/editor/compiler";
+import { ShowModeScreen } from "../screens/showMode";
+import { BridgeLiveScreen } from "../screens/bridgeLive";
+import { BridgeSetupScreen } from "../screens/bridgeSetup";
+import { CaptureScreen } from "../screens/capture";
+import { RoomLocalizeScreen } from "../screens/roomLocalize";
+import { PerfPanelScreen } from "../screens/perfPanel";
+import { CalibrateScreen } from "../screens/calibrate";
+import { PerfProfilesScreen } from "../screens/perfProfiles";
+import { SettingsScreen } from "../screens/settings";
+import { WifiNetworksScreen } from "../screens/wifiNetworks";
+import { MidiScreen } from "../screens/midi";
+import { ColorCorrectionScreen } from "../screens/colorCorrection";
+import { PowerTransitionsScreen } from "../screens/powerTransitions";
+import { ScheduleScreen } from "../screens/scheduleScreen";
+import { SensorsScreen } from "../screens/sensors";
+import { KitOnboardingScreen } from "../screens/kitOnboarding";
+import { ShareScreen } from "../screens/shareScreen";
 import { installAppLinks } from "../../net/appLinks";
-import { isIosNative, isNativePlatform } from "../../net/native";
+import { HardwareSetupScreen } from "../screens/hardwareSetup";
+import { NewFixtureScreen } from "../screens/newFixture";
 import { installNewFixtureWatch } from "./newFixtureWatch";
+import { AboutScreen } from "../screens/about";
+import { CreditsFlowScreen, creditsReturnRoute } from "../screens/creditsFlow";
+import { MeshFlowScreen } from "../screens/meshFlow";
+import { MeshTopologyScreen } from "../screens/meshTopology";
+import { warmActiveProvider } from "../../effects/ai/generate";
+import { refreshFreeTierLimit } from "../../effects/ai/tiers";
+import { AcidModeScreen } from "../screens/acidMode";
+import { PlayModeScreen } from "../screens/playMode";
 import { installKioskChip } from "../screens/kioskChip";
 import { isPlayHash } from "../../halloween/playSession";
 import { installShakeToEnter } from "../acid/shake";
@@ -38,37 +73,18 @@ import { shakeConfirmLine, SHAKE_CONFIRM_LINES } from "../acid/narrate";
 import { confirmDialog, toast } from "../kit";
 import { initAppearance } from "../../store/appearance";
 import { maybeShowSplash, shouldShowSplash } from "./splash";
-import { loadTourState, shouldShowHint } from "../guide/tourStore";
+import { maybeShowFirstRunHint } from "../guide/tour";
+import { initWhatsNew } from "../whatsnew/whatsNew";
 import { chatLogStore, chatLogDumpOnBootEnabled } from "../../store/chatLogStore";
 
 async function main(): Promise<void> {
-  // Production HTML can display a starter thumbnail while the shell stylesheet
-  // loads. Mount the interactive screens only after their styles are available.
-  const styles = Array.from(document.querySelectorAll<HTMLLinkElement>("link[data-app-style]"));
-  await Promise.all(styles.filter((style) => style.media !== "all").map((style) => new Promise<void>((resolve) => {
-    style.addEventListener("load", () => resolve(), { once: true });
-    style.addEventListener("error", () => resolve(), { once: true });
-  })));
-  const initialPath = location.hash.replace(/^#/, "").split("?")[0] || "/";
-  const startsInEffects = initialPath === "/effects" ||
-    (initialPath === "/" && (deviceStore.list().length > 0 ||
-      new URLSearchParams(location.search).has("url") || prefs.hasCompletedOnboarding()));
-  const ensureCodeKernel = () => import("../../code/kernel").then(({ codeKernelReady }) => codeKernelReady);
-  let effectToolsWarmed = false;
-  const warmEffectTools = () => {
-    if (effectToolsWarmed) return;
-    effectToolsWarmed = true;
-    void import("../../effects/ai/generate").then(({ warmActiveProvider }) => warmActiveProvider()).catch(() => {});
-    void import("../../effects/ai/tiers").then(({ refreshFreeTierLimit }) => refreshFreeTierLimit()).catch(() => {});
-  };
-
   // Diagnostics app log first, so boot errors land in it too.
   installAppLog();
   // Agent-feedback reports queued while offline go out when the app is back.
   installFeedbackFlusher();
-  // The hue-code kernel is required for capture and calibration, but the
-  // Effects library can mount without downloading or compiling it.
-  if (!startsInEffects) await ensureCodeKernel();
+  // The hue-code kernel (wasm) must be callable before any capture / decode /
+  // sim render runs; already resolved wherever it compiled synchronously.
+  await codeKernelReady;
 
   // Apply the saved appearance (theme / fonts / scale) before the shell mounts
   // so there's no flash of the default palette.
@@ -111,14 +127,11 @@ async function main(): Promise<void> {
   if (!demoParam && !driverParam) deviceProber.start();
 
   const router = new Router(shell.outlet);
-  let mapSeeding: Promise<void> | undefined;
-  const ensureBuiltinMaps = () => (
-    mapSeeding ??= Promise.all([ensureCodeKernel(), seedBuiltinMaps()]).then(() => undefined)
-  );
 
   // The Effects tab's tune sheet compiles on tap: one lazily-made worker for the
   // app's lifetime (the compiler download is the slow part).
   let tuneWorker: FxCompilerWorker | null = null;
+  setTuneCompiler((src) => (tuneWorker ??= new FxCompilerWorker()).compile(src));
   shell.attach(router);
 
   // Ask for persistent storage so the library isn't evicted (design doc §9.6).
@@ -144,15 +157,7 @@ async function main(): Promise<void> {
   }
 
   const effectsHome = () => {
-    let tuneRequest = 0;
-    const screen = EffectsBrowserScreen(router, (effect, onChange) => {
-      const request = ++tuneRequest;
-      void import("../screens/effectTune").then(({ openEffectTune, setTuneCompiler }) => {
-        if (!screen.el.isConnected || request !== tuneRequest) return;
-        setTuneCompiler((src) => (tuneWorker ??= new FxCompilerWorker()).compile(src));
-        openEffectTune(router, effect, onChange);
-      });
-    });
+    const screen = EffectsBrowserScreen(router);
     shell.setChrome({
       title: "Effects", view: "tab", activeTab: "effects", search: screen.search, add: screen.addAction,
       details: { title: "Fixture", el: screen.details },
@@ -166,7 +171,7 @@ async function main(): Promise<void> {
   const performanceParent = { to: "/perf", label: "Performance" };
   const bridgeParent = { to: "/bridge", label: "Live via bridge" };
   const settingsParent = { to: "/settings", label: "Settings" };
-  const creditsParent = (creditsReturnRoute: () => string) => {
+  const creditsParent = () => {
     const to = creditsReturnRoute().slice(1);
     const label = to.startsWith("/effects/edit/") ? "Effect editor"
       : to === "/settings/ai" ? "AI settings"
@@ -175,11 +180,11 @@ async function main(): Promise<void> {
   };
 
   router
-    .addLazy("/onboard", () => import("../screens/onboarding"), ({ OnboardingScreen }) => {
+    .add("/onboard", () => {
       shell.setChrome({ title: "Set up", view: "standalone" });
       return OnboardingScreen(router);
     })
-    .addLazy("/maps", () => Promise.all([import("../screens/mapBrowser"), ensureBuiltinMaps()]), ([{ MapBrowserScreen }]) => {
+    .add("/maps", () => {
       const screen = MapBrowserScreen(router);
       shell.setChrome({
         title: "Maps", view: "tab", activeTab: "maps", search: screen.search, add: screen.addAction,
@@ -187,7 +192,7 @@ async function main(): Promise<void> {
       });
       return screen;
     })
-    .addLazy("/map/:id", () => Promise.all([import("../screens/mapDetail"), ensureBuiltinMaps()]), ([{ MapDetailScreen }], m) => {
+    .add("/map/:id", (m) => {
       const screen = MapDetailScreen(router, m.params["id"]!);
       shell.setChrome({
         title: screen.title, view: "subpage", backTo: "/maps",
@@ -195,7 +200,7 @@ async function main(): Promise<void> {
       });
       return screen;
     })
-    .addLazy("/device-map", () => Promise.all([import("../screens/mapDetail"), ensureBuiltinMaps()]), ([{ MapDetailScreen }]) => {
+    .add("/device-map", () => {
       // Read-only preview of the connected device's map (Maps ▸ On <device>).
       const screen = MapDetailScreen(router, "", { preview: true });
       shell.setChrome({
@@ -204,7 +209,7 @@ async function main(): Promise<void> {
       });
       return screen;
     })
-    .addLazy("/map/:id/topology", () => Promise.all([import("../screens/mapDetail"), ensureBuiltinMaps()]), ([{ MapDetailScreen }], m) => {
+    .add("/map/:id/topology", (m) => {
       const screen = MapDetailScreen(router, m.params["id"]!, { topologyOpen: true });
       shell.setChrome({
         title: screen.title, view: "subpage", backTo: "/maps",
@@ -213,8 +218,7 @@ async function main(): Promise<void> {
       return screen;
     })
     .add("/effects", effectsHome)
-    .addLazy("/devices", () => Promise.all([import("../screens/deviceSheet"), import("../screens/connectPicker")]),
-      ([{ DeviceBrowserScreen }, { openConnectPicker }]) => {
+    .add("/devices", () => {
       const screen = DeviceBrowserScreen();
       shell.setChrome({
         title: "Devices",
@@ -226,31 +230,25 @@ async function main(): Promise<void> {
       });
       return screen;
     })
-    .addLazy("/show", () => import("../screens/showMode"), ({ ShowModeScreen }) => {
+    .add("/show", () => {
       // Live performance workspace (FUG-110): cue two decks + crossfade.
       shell.setChrome({ title: "Show mode", view: "subpage", desktopParent: effectsParent });
       return ShowModeScreen(router);
     })
-    .addLazy("/bridge/setup", () => import("../screens/bridgeSetup"), ({ BridgeSetupScreen }) => {
+    .add("/bridge/setup", () => {
       // Set up a bridge (#698): Wi-Fi over Bluetooth, online in four checked stages, pair.
       shell.setChrome({ title: "Set up a bridge", view: "subpage", desktopParent: bridgeParent });
       return BridgeSetupScreen(router);
     })
-    .addLazy("/bridge", () => import("../screens/bridgeLive"), ({ BridgeLiveScreen }) => {
+    .add("/bridge", () => {
       // Live VJ through a Splanc bridge: every fixture from one session
       // (docs/design/live-vj-relay.md).
       shell.setChrome({ title: "Live via bridge", view: "subpage" });
       return BridgeLiveScreen(router);
     })
-    .addLazy("/effects/edit/:id", async (m) => {
-      warmEffectTools();
-      const editor = m.query.get("workspace") === "demo"
-        ? import("../screens/effectDemo").then(({ EffectDemoScreen }) => EffectDemoScreen)
-        : import("../screens/effectEditor").then(({ EffectEditorScreen }) => EffectEditorScreen);
-      return Promise.all([editor, ensureBuiltinMaps()]);
-    }, ([openEditor], m) => {
+    .add("/effects/edit/:id", (m) => {
       const id = m.params["id"]!;
-      const screen = openEditor(router, id);
+      const screen = m.query.get("workspace") === "demo" ? EffectDemoScreen(router, id) : EffectEditorScreen(router, id);
       shell.setChrome({
         title: screen.header?.title ?? "Edit effect",
         view: "subpage",
@@ -261,82 +259,81 @@ async function main(): Promise<void> {
       });
       return screen;
     })
-    .addLazy("/perf", () => import("../screens/perfPanel"), ({ PerfPanelScreen }) => {
+    .add("/perf", () => {
       shell.setChrome({ title: "Performance", view: "subpage" });
       return PerfPanelScreen(router);
     })
-    .addLazy("/perf/calibrate", () => Promise.all([import("../screens/calibrate"), ensureCodeKernel()]), ([{ CalibrateScreen }]) => {
+    .add("/perf/calibrate", () => {
       shell.setChrome({ title: "Calibrate", view: "subpage", desktopParent: performanceParent });
       return CalibrateScreen(router);
     })
-    .addLazy("/perf/profiles", () => import("../screens/perfProfiles"), ({ PerfProfilesScreen }) => {
+    .add("/perf/profiles", () => {
       shell.setChrome({ title: "Profiles", view: "subpage", desktopParent: performanceParent });
       return PerfProfilesScreen(router);
     })
-    .addLazy("/settings", () => import("../screens/settings"), ({ SettingsScreen }) => {
+    .add("/settings", () => {
       shell.setChrome({ title: "Settings", view: "subpage" });
       return SettingsScreen(router);
     })
-    .addLazy("/settings/midi", () => import("../screens/midi"), ({ MidiScreen }) => {
+    .add("/settings/midi", () => {
       shell.setChrome({ title: "MIDI", view: "subpage" });
       return MidiScreen(router);
     })
-    .addLazy("/settings/color-correction", () => import("../screens/colorCorrection"), ({ ColorCorrectionScreen }) => {
+    .add("/settings/color-correction", () => {
       shell.setChrome({ title: "Color correction", view: "subpage", desktopParent: devicesParent });
       return ColorCorrectionScreen(router);
     })
-    .addLazy("/settings/wifi", () => import("../screens/wifiNetworks"), ({ WifiNetworksScreen }) => {
+    .add("/settings/wifi", () => {
       // Saved Wi-Fi networks (D-72): also reached from the connect picker.
       shell.setChrome({ title: "Wi-Fi networks", view: "subpage", desktopParent: settingsParent });
       return WifiNetworksScreen(router);
     })
-    .addLazy("/new-fixture", () => import("../screens/newFixture"), ({ NewFixtureScreen }) => {
+    .add("/new-fixture", () => {
       // A new fixture's setup (D-259): name, LED count, colour order — one step
       // per screen, opened by installNewFixtureWatch on a fixture with no map.
       shell.setChrome({ title: "New fixture", view: "subpage", desktopParent: devicesParent });
       return NewFixtureScreen(router);
     })
-    .addLazy("/settings/hardware", () => import("../screens/hardwareSetup"), ({ HardwareSetupScreen }) => {
+    .add("/settings/hardware", () => {
       shell.setChrome({ title: "Hardware setup", view: "subpage", desktopParent: devicesParent });
       return HardwareSetupScreen(router);
     })
-    .addLazy("/device/transitions", () => import("../screens/powerTransitions"), ({ PowerTransitionsScreen }) => {
+    .add("/device/transitions", () => {
       // Lamp power: the dedicated ON / OFF transitions flow (docs/design/lamp-power.md).
       shell.setChrome({ title: "Transitions", view: "subpage", desktopParent: devicesParent });
       return PowerTransitionsScreen(router);
     })
-    .addLazy("/device/schedule", () => import("../screens/scheduleScreen"), ({ ScheduleScreen }) => {
+    .add("/device/schedule", () => {
       // Wall-clock schedules: the rule list + stepped editor (docs/design/schedule.md).
       shell.setChrome({ title: "Schedule", view: "subpage", desktopParent: devicesParent });
       return ScheduleScreen(router);
     })
-    .addLazy("/sensors", () => import("../screens/sensors"), ({ SensorsScreen }) => {
+    .add("/sensors", () => {
       // Sensor modules (a touch lid toggling power): agent chat + form + live test.
       shell.setChrome({ title: "Sensors", view: "subpage", desktopParent: devicesParent });
       return SensorsScreen(router);
     })
-    .addLazy("/kit/:id", () => import("../screens/kitOnboarding"), ({ KitOnboardingScreen }, m) => {
+    .add("/kit/:id", (m) => {
       // Kit onboarding from the booklet QR (kits/kits.ts kitUrl).
       shell.setChrome({ title: "Set up your lamp", view: "standalone" });
       return KitOnboardingScreen(router, m.params["id"]);
     })
-    .addLazy("/share", () => import("../screens/shareScreen"), ({ ShareScreen }, m) => {
+    .add("/share", (m) => {
       // A share link opened (docs/design/share-links.md): admin access to a mesh or a fixture.
       shell.setChrome({ title: "Splanc link", view: "standalone" });
       return ShareScreen(m.query);
     })
-    .addLazy("/settings/ai", () => import("../screens/settings"), ({ SettingsScreen }) => {
-      warmEffectTools();
+    .add("/settings/ai", () => {
       // Settings ▸ AI: the AI provider settings + Splanc AI credits account.
       shell.setChrome({ title: "Settings", view: "subpage" });
       return SettingsScreen(router, "ai");
     })
-    .addLazy("/credits", () => import("../screens/creditsFlow"), ({ CreditsFlowScreen, creditsReturnRoute }) => {
+    .add("/credits", () => {
       // The dedicated Splanc AI credits flow (one step per screen).
-      shell.setChrome({ title: "Splanc AI credits", view: "subpage", desktopParent: creditsParent(creditsReturnRoute) });
+      shell.setChrome({ title: "Splanc AI credits", view: "subpage", desktopParent: creditsParent() });
       return CreditsFlowScreen(router, "buy");
     })
-    .addLazy("/credits/:mode", () => import("../screens/creditsFlow"), ({ CreditsFlowScreen, creditsReturnRoute }, m) => {
+    .add("/credits/:mode", (m) => {
       const mode = m.params["mode"];
       const known =
         mode === "return" ||
@@ -350,43 +347,43 @@ async function main(): Promise<void> {
         mode === "unlinkGoogle";
       // Coming back from Stripe: no app-bar Back (it would return to Stripe).
       if (mode === "return") shell.setChrome({ title: "Splanc AI credits", view: "standalone" });
-      else shell.setChrome({ title: "Splanc AI credits", view: "subpage", desktopParent: creditsParent(creditsReturnRoute) });
+      else shell.setChrome({ title: "Splanc AI credits", view: "subpage", desktopParent: creditsParent() });
       return CreditsFlowScreen(router, known ? mode : "buy");
     })
-    .addLazy("/mesh/new", () => import("../screens/meshFlow"), ({ MeshFlowScreen }, m) => {
+    .add("/mesh/new", (m) => {
       // The dedicated "Create a mesh" flow (mesh M7; one step per screen).
       shell.setChrome({ title: "Create a mesh", view: "subpage", desktopParent: devicesParent });
       const from = m.query.get("from");
       return MeshFlowScreen(router, "new", from ? { from } : {});
     })
-    .addLazy("/mesh/add/:id", () => import("../screens/meshFlow"), ({ MeshFlowScreen }, m) => {
+    .add("/mesh/add/:id", (m) => {
       shell.setChrome({ title: "Add to mesh", view: "subpage", desktopParent: devicesParent });
       const from = m.query.get("from");
       return MeshFlowScreen(router, "add", { meshId: Number(m.params["id"]) >>> 0, ...(from ? { from } : {}) });
     })
-    .addLazy("/mesh/topology", () => import("../screens/meshTopology"), ({ MeshTopologyScreen }) => {
+    .add("/mesh/topology", () => {
       // The mesh map: the connected fixture's mesh in 3D (room positions, links, health).
       shell.setChrome({ title: "Mesh map", view: "subpage", desktopParent: devicesParent });
       return MeshTopologyScreen(router);
     })
-    .addLazy("/room", () => Promise.all([import("../screens/roomLocalize"), ensureBuiltinMaps()]), ([{ RoomLocalizeScreen }]) => {
+    .add("/room", () => {
       shell.setChrome({ title: "Localize room", view: "subpage", desktopParent: mapsParent });
       return RoomLocalizeScreen(router);
     })
-    .addLazy("/capture", () => Promise.all([import("../screens/capture"), ensureBuiltinMaps()]), ([{ CaptureScreen }], m) => {
+    .add("/capture", (m) => {
       shell.setChrome({ title: "Capture", view: "immersive" });
       return CaptureScreen(router, m.query);
     })
-    .addLazy("/about", () => import("../screens/about"), ({ AboutScreen }, m) => {
+    .add("/about", (m) => {
       shell.setChrome({ title: "About", view: "subpage" });
       return AboutScreen(router, m.query.get("tab") === "docs" ? "docs" : "about");
     })
-    .addLazy("/play", () => import("../screens/playMode"), ({ PlayModeScreen }, m) => {
+    .add("/play", (m) => {
       // Halloween play mode: the screen owns the viewport (no tabs, no ⋯ menu).
       shell.setChrome({ title: "Play", view: "immersive" });
       return PlayModeScreen(router, m.query);
     })
-    .addLazy("/acid", () => import("../screens/acidMode"), ({ AcidModeScreen }, m) => {
+    .add("/acid", (m) => {
       // Overlay chrome: the mode owns the whole viewport (its own pill + exit).
       // `play=1` comes from the kiosk play mode (minimal chrome, free AI).
       shell.setChrome({ title: "Acid mode", view: "immersive" });
@@ -396,15 +393,13 @@ async function main(): Promise<void> {
       // Returning users go to Effects even if they chose to work offline.
       const hasDevices = deviceStore.list().length > 0;
       if (hasDevices || urlOverride || prefs.hasCompletedOnboarding()) return effectsHome();
-      return import("../screens/onboarding").then(({ OnboardingScreen }) => () => {
-        shell.setChrome({ title: "Set up", view: "standalone" });
-        return OnboardingScreen(router);
-      });
+      shell.setChrome({ title: "Set up", view: "standalone" });
+      return OnboardingScreen(router);
     });
 
-  // The map library and map workspaces seed their examples on entry. The
-  // Effects library can show its starters before downloading sample geometry.
-  if (!startsInEffects) await ensureBuiltinMaps();
+  // Seed built-in sample maps once, before the first render, so the library is
+  // populated on a fresh install (cheap no-op on subsequent loads).
+  await seedBuiltinMaps();
   await seedBuiltinEffects();
 
   // OpenRouter sign-in coming back (free tier, docs/design/ai-tiers.md): store
@@ -429,24 +424,26 @@ async function main(): Promise<void> {
   // iOS: App Store purchases still waiting for their credit (a crash or no
   // network between paying and crediting) and Ask to Buy approvals, from
   // launch on. A no-op elsewhere, or with credits off (effects/ai/iap.ts).
-  if (isIosNative()) {
-    void import("../../effects/ai/iap")
-      .then(({ startIapDelivery }) =>
-        startIapDelivery((r) => toast(`Splanc AI credits: ${Math.floor(r.credited)} credits added.`)),
-      )
-      .catch(() => {});
-  }
+  void import("../../effects/ai/iap")
+    .then(({ startIapDelivery }) =>
+      startIapDelivery((r) => toast(`Splanc AI credits: ${Math.floor(r.credited)} credits added.`)),
+    )
+    .catch(() => {});
 
   // Warm the offline firmware cache with the latest release in the background, so a
   // released image is flashable over USB even with no network later. Dynamic-imported
   // to keep the flash stack (and the esptool-js it can pull) off the initial bundle;
   // best-effort — prefetchLatestFirmware() self-guards offline / errors.
-  if (window.isSecureContext || isNativePlatform()) {
-    void import("../../flash/firmwareRepo").then((m) => m.prefetchLatestFirmware()).catch(() => {});
-  }
+  void import("../../flash/firmwareRepo").then((m) => m.prefetchLatestFirmware()).catch(() => {});
 
-  // Browsing starters does not need the editor's model or account data.
-  if (!startsInEffects) warmEffectTools();
+  // Warm the AI provider in the background so the first chat turn in the effects
+  // workspace is fast. Only the in-browser WebGPU model has anything to warm —
+  // it loads onto the GPU in its Web Worker (off the main thread) and prefills
+  // the chat system prompt; cloud / local-server providers no-op. Best-effort:
+  // skips silently with no WebGPU, no selected model, or weights not yet cached.
+  warmActiveProvider();
+  // Free tier: re-check the OpenRouter daily allowance (it decides vision).
+  void refreshFreeTierLimit();
 
   // FX-agent chat-log console dump (debugging, Option 1): a manual trigger from
   // DevTools, plus an on-boot dump when the "dump on launch" toggle is set — the
@@ -466,12 +463,8 @@ async function main(): Promise<void> {
   // bubble in the same corner and the tour hint stays away this launch; on a
   // fresh install it stays quiet and the tour hint owns the corner.
   const cornerSuppressed = effectsDemo || startedInPlay || isPlayHash(location.hash);
-  void import("../whatsnew/whatsNew").then(({ initWhatsNew }) => {
-    const whatsNewShown = initWhatsNew({ suppressed: cornerSuppressed });
-    if (!cornerSuppressed && !whatsNewShown && shouldShowHint(loadTourState())) {
-      void import("../guide/tour").then(({ maybeShowFirstRunHint }) => maybeShowFirstRunHint(router));
-    }
-  });
+  const whatsNewShown = initWhatsNew({ suppressed: cornerSuppressed });
+  if (!cornerSuppressed && !whatsNewShown) maybeShowFirstRunHint(router);
 
   // Kiosk countdown chip on every screen but play mode (effects workspace, Acid
   // Mode…) while the connected device is in kiosk mode.
