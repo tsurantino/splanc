@@ -34,6 +34,12 @@ export function setTuneCompiler(fn: Compile): void {
   compileFx = fn;
 }
 
+export function compileEffectForPlayback(source: string): Promise<FxCompiled> {
+  return compileFx
+    ? compileFx(source)
+    : Promise.resolve({ ok: false, bytecode: new Uint8Array(), uniforms: [], diagnostics: [] });
+}
+
 function msg(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
@@ -186,13 +192,10 @@ export function openEffectTune(router: Router, e: StoredEffect, onChange: () => 
 
   let compiled: Promise<FxCompiled> | null = null;
   const compile = (): Promise<FxCompiled> => {
-    compiled ??= compileFx
-      ? compileFx(e.source).catch((error: unknown) => {
-          compiled = null;
-          throw error;
-        })
-      : Promise.resolve({ ok: false, bytecode: new Uint8Array(), uniforms: [], diagnostics: [] });
-    return compiled;
+    return (compiled ??= compileEffectForPlayback(e.source).catch((error: unknown) => {
+      compiled = null;
+      throw error;
+    }));
   };
 
   type Playback = { client: LedMapperClient; pending: boolean };
@@ -202,6 +205,7 @@ export function openEffectTune(router: Router, e: StoredEffect, onChange: () => 
     const c = attempt.client;
     const current = (): boolean => !disposed && playback === attempt && appState.client === c && c.isConnected;
     if (!current() || attempt.pending) return;
+    const devId = deviceStore.activeId();
     attempt.pending = true;
     actionSlot.replaceChildren();
     setStatus("connecting", `Starting on ${fixtureName()}…`);
@@ -219,11 +223,10 @@ export function openEffectTune(router: Router, e: StoredEffect, onChange: () => 
         if (!current()) return;
         const values = panel.values();
         if (values.length > 0) c.setUniforms(values);
+        deviceEffects.markSent(devId, e.id);
+        nowPlaying.set(devId, e.id);
       });
       if (!current()) return;
-      const devId = deviceStore.activeId();
-      deviceEffects.markSent(devId, e.id);
-      nowPlaying.set(devId, e.id);
       adjust.hidden = false;
       // Whole-mesh control (mesh M6): every member switched with it.
       const peers = c.meshAll ? meshPeers(c.meshState).length : 0;
